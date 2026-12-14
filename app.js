@@ -232,7 +232,7 @@ function pendientesDelMes(e) {
   });
   e.deudas.forEach(function (d) {
     if (d.estado !== 'Activa' || !d.cuota) return;
-    var pagadoMes = e.movs.filter(function (m) { return m.tipo === 'Pago' && m.ref === d.nombre && mesDe(m.fecha) === mes; })
+    var pagadoMes = e.movs.filter(function (m) { return m.tipo === 'Pago' && m.ref === d.nombre && mesDe(m.fecha) === mes && m.categoria !== 'Corrección'; })
       .reduce(function (s, m) { return s + m.monto; }, 0);
     var cuota = Math.min(d.cuota, d.queda);
     if (pagadoMes < cuota && d.frecuencia !== 'Una vez' || (d.frecuencia === 'Una vez' && d.queda > 0))
@@ -261,6 +261,7 @@ function vistaTarjeta(e) {
   h += cargos.length ? cargos.slice().reverse().map(function (m) { return filaMov(m, false); }).join('')
     : '<p class="vacio">Sin cargos. Lo que pagues con la ' + esc(t) + ' (fijos con «Pagado» o un gasto en «Anotar») aparece aquí.</p>';
   h += '<p class="ayuda">Paga lo que diga el estado de cuenta (corta el 19). Al pagar, sale de ' + esc(principal(e)) + '.</p>';
+  h += '<button class="btn enlace" type="button" data-corregir-deuda="__tarjeta">' + svg('i-lapiz', 'p') + 'Corregir con el estado de cuenta</button>';
   if (debe > 0.005) h += '<button class="btn prim ancho" type="button" data-tarjeta="1">' + svg('i-check', 'p') + 'Pagué la ' + esc(t) + '</button>';
   return h + '</div>';
 }
@@ -349,7 +350,8 @@ function vistaDeudas(e) {
       '<div class="fila"><span class="sub">Pagado ' + plata(d.pagado) + ' de ' + plata(d.saldo) + ' · quedan <b>' + plata(d.queda) + '</b><br>' + esc([d.frecuencia, d.cuando].filter(Boolean).join(' · ')) +
       (d.pendiente ? ' · <span class="ambar">sin subir</span>' : '') + '</span>' +
       '<button class="btn chico" type="button" data-pagar="deuda|' + esc(d.nombre) + '">' + svg('i-check', 'p') + 'Pagado</button></div>' +
-      (d.nota ? '<p class="sub">' + esc(d.nota) + '</p>' : '') + '</div>';
+      (d.nota ? '<p class="sub">' + esc(d.nota) + '</p>' : '') +
+      '<button class="btn enlace" type="button" data-corregir-deuda="' + esc(d.nombre) + '">' + svg('i-lapiz', 'p') + 'Corregir lo que falta</button></div>';
   });
   var debenFalta = e.meDeben.filter(function (p) { return p.falta > 0; });
   var totalDeben = debenFalta.reduce(function (s, p) { return s + p.falta; }, 0);
@@ -728,6 +730,37 @@ function abrirCorregir(cuenta) {
   });
 }
 
+// Corregir lo que se debe (tarjeta o deuda) con el valor real del banco o de la persona.
+// Tarjeta: sube = cargo (Gasto en la tarjeta); baja = abono sin cuenta (Mover → tarjeta). Deuda: baja = pago sin cuenta.
+function abrirCorregirDeuda(nombre) {
+  var e = estadoVisto(); if (!e) return;
+  var esT = nombre === '__tarjeta', t = tarjeta(e), d = esT ? null : e.deudas.find(function (x) { return x.nombre === nombre; });
+  if (!esT && !d) return;
+  var ahora = esT ? Math.max(0, e.porPagarTarjeta || 0) : d.queda, titulo = esT ? t : d.nombre;
+  var html = cabecera('Corregir: ' + titulo) + '<form novalidate>' +
+    '<p class="ayuda">La app dice que debes <b>' + plata(ahora) + '</b>. Escribe lo que dice ' + (esT ? 'el estado de cuenta o la app del banco' : 'el banco o la persona') +
+    '. La diferencia se guarda como corrección y no toca tus cuentas.</p>' +
+    '<label class="campo"><span>Lo que debes de verdad hoy</span><input class="monto-in num" name="monto" inputmode="decimal" placeholder="' + String(ahora.toFixed(2)).replace('.', ',') + '"></label>' +
+    '<button class="btn prim ancho" type="submit">' + svg('i-check', 'p') + 'Guardar</button></form>';
+  abrirHoja(html, function (hoja) {
+    setTimeout(function () { $('[name=monto]', hoja).focus(); }, 300);
+    $('form', hoja).onsubmit = function (ev) {
+      ev.preventDefault();
+      var inp = $('[name=monto]', hoja), m = leerMonto(inp);
+      if (inp.value === '' || !isFinite(m) || m < 0) { aviso('Escribe cuánto debes'); return; }
+      var dif = Math.round((m - ahora) * 100) / 100;
+      if (Math.abs(dif) < 0.005) { cerrarHoja(); aviso('Cuadra exacto'); return; }
+      var base = { seccion: esT ? 'Cuentas' : 'S1 Deudas', categoria: 'Corrección', nota: 'Corrección: ' + plata(ahora, true) + ' → ' + plata(m, true) };
+      if (esT && dif > 0) nuevoMov(Object.assign(base, { tipo: 'Gasto', monto: dif, cuenta: t, destino: '', ref: '' }));
+      else if (esT) nuevoMov(Object.assign(base, { tipo: 'Mover', monto: -dif, cuenta: '', destino: t, ref: '' }));
+      else if (dif < 0) nuevoMov(Object.assign(base, { tipo: 'Pago', monto: -dif, cuenta: '', destino: '', ref: d.nombre }));
+      else { aviso('Por ahora una deuda solo se puede bajar aquí. Si subió, avísale a Claude y la sube en el Sheet.'); return; }
+      cerrarHoja();
+      aviso('Corregido: ahora debes ' + plata(m, true));
+    };
+  });
+}
+
 function abrirNuevaDeuda() {
   var e = estadoVisto();
   var html = cabecera('Nueva deuda') + '<form novalidate>' +
@@ -898,6 +931,7 @@ document.addEventListener('click', function (ev) {
   if (t.id === 'btn-sync') return sincronizar();
   if (t.id === 'btn-ajustes') return abrirAjustes();
   if (t.dataset.corregir) return abrirCorregir(t.dataset.corregir);
+  if (t.dataset.corregirDeuda) return abrirCorregirDeuda(t.dataset.corregirDeuda);
   if (t.dataset.tarjeta) { var e1 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: principal(e1), destino: tarjeta(e1), monto: e1.porPagarTarjeta > 0 ? Math.round(e1.porPagarTarjeta * 100) / 100 : '' }); }
   if (t.dataset.pagar) { var p = t.dataset.pagar.split('|'); return abrirPagado(p[0], p.slice(1).join('|')); }
   if (t.dataset.cobro) return abrirCobro(t.dataset.cobro);
