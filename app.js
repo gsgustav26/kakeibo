@@ -257,7 +257,7 @@ function vistaTarjeta(e) {
   var desde = e.movs.filter(function (m) { return m.tipo === 'Mover' && m.destino === t; }).map(function (m) { return m.fecha; }).sort().pop() || '';
   var cargos = e.movs.filter(function (m) { return m.tipo === 'Gasto' && m.cuenta === t && m.fecha >= desde; });
   var debe = Math.max(0, e.porPagarTarjeta || 0);
-  var h = '<div class="card"><div class="fila"><span class="etiqueta">' + esc(t) + ' · lo que debes</span><b class="num ' + (debe > 0.005 ? 'rojo' : '') + '">' + plata(debe) + '</b></div>';
+  var h = '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>Tarjeta ' + esc(t) + '</h3><b class="num ' + (debe > 0.005 ? 'rojo' : '') + '">' + plata(debe) + '</b></div>';
   h += cargos.length ? cargos.slice().reverse().map(function (m) { return filaMov(m, false); }).join('')
     : '<p class="vacio">Sin cargos. Lo que pagues con la ' + esc(t) + ' (fijos con «Pagado» o un gasto en «Anotar») aparece aquí.</p>';
   h += '<p class="ayuda">Paga lo que diga el estado de cuenta (corta el 19). Al pagar, sale de ' + esc(principal(e)) + '.</p>';
@@ -273,7 +273,6 @@ function vistaInicio(e) {
     h += '<button type="button" class="tocable fila" data-corregir="' + esc(c.nombre) + '"><span>' + esc(c.nombre) + '</span><b class="num">' + plata(c.estimado) + '</b></button>';
   });
   h += '</div>';
-  h += vistaTarjeta(e);
   // variables
   e.variables.filter(function (v) { return v.tope; }).forEach(function (v, i) { h += tarjetaVariable(v, i === 0); });
   // por pagar
@@ -337,9 +336,11 @@ function vistaMes(e) {
 function vistaDeudas(e) {
   var activas = e.deudas.filter(function (d) { return d.estado !== 'Terminada'; });
   var hechas = e.deudas.filter(function (d) { return d.estado === 'Terminada'; });
-  var total = activas.reduce(function (s, d) { return s + d.queda; }, 0);
+  var debeT = tarjeta(e) ? Math.max(0, e.porPagarTarjeta || 0) : 0;
+  var total = activas.reduce(function (s, d) { return s + d.queda; }, 0) + debeT;
   var h = '<div class="card"><div class="fila"><span class="etiqueta">Te falta pagar</span><button class="btn chico" type="button" data-nueva-deuda="1">' + svg('i-mas', 'p') + 'Nueva</button></div>' +
-    '<span class="grande num">' + plata(total) + '</span><p class="sub">' + activas.length + (activas.length === 1 ? ' deuda activa' : ' deudas activas') + '</p></div>';
+    '<span class="grande num">' + plata(total) + '</span><p class="sub">' + activas.length + (activas.length === 1 ? ' deuda activa' : ' deudas activas') + (debeT > 0.005 ? ' + la ' + esc(tarjeta(e)) : '') + '</p></div>';
+  h += vistaTarjeta(e);
   activas.forEach(function (d) {
     var pct = d.saldo ? d.pagado / d.saldo * 100 : 0;
     h += '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>' + esc(d.nombre) + '</h3>' +
