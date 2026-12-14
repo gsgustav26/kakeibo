@@ -250,6 +250,21 @@ function vencida(txt) {
   return new Date(+m[3], mes, +m[1], 23, 59) < new Date();
 }
 
+// Tarjeta de crédito: lo que se debe, los cargos desde el último pago y el botón para pagarla
+function vistaTarjeta(e) {
+  var t = tarjeta(e);
+  if (!t) return '';
+  var desde = e.movs.filter(function (m) { return m.tipo === 'Mover' && m.destino === t; }).map(function (m) { return m.fecha; }).sort().pop() || '';
+  var cargos = e.movs.filter(function (m) { return m.tipo === 'Gasto' && m.cuenta === t && m.fecha >= desde; });
+  var debe = Math.max(0, e.porPagarTarjeta || 0);
+  var h = '<div class="card"><div class="fila"><span class="etiqueta">' + esc(t) + ' · lo que debes</span><b class="num ' + (debe > 0.005 ? 'rojo' : '') + '">' + plata(debe) + '</b></div>';
+  h += cargos.length ? cargos.slice().reverse().map(function (m) { return filaMov(m, false); }).join('')
+    : '<p class="vacio">Sin cargos. Lo que pagues con la ' + esc(t) + ' (fijos con «Pagado» o un gasto en «Anotar») aparece aquí.</p>';
+  h += '<p class="ayuda">Paga lo que diga el estado de cuenta (corta el 19). Al pagar, sale de ' + esc(principal(e)) + '.</p>';
+  if (debe > 0.005) h += '<button class="btn prim ancho" type="button" data-tarjeta="1">' + svg('i-check', 'p') + 'Pagué la ' + esc(t) + '</button>';
+  return h + '</div>';
+}
+
 function vistaInicio(e) {
   var h = '';
   // cuentas
@@ -257,8 +272,8 @@ function vistaInicio(e) {
   cuentasVisibles(e).forEach(function (c) {
     h += '<button type="button" class="tocable fila" data-corregir="' + esc(c.nombre) + '"><span>' + esc(c.nombre) + '</span><b class="num">' + plata(c.estimado) + '</b></button>';
   });
-  if (e.porPagarTarjeta) h += '<button type="button" class="tocable fila" data-tarjeta="1"><span>Por pagar ' + esc(tarjeta(e)) + '</span><b class="num rojo">' + plata(e.porPagarTarjeta) + '</b></button>';
   h += '</div>';
+  h += vistaTarjeta(e);
   // variables
   e.variables.filter(function (v) { return v.tope; }).forEach(function (v, i) { h += tarjetaVariable(v, i === 0); });
   // por pagar
@@ -882,7 +897,7 @@ document.addEventListener('click', function (ev) {
   if (t.id === 'btn-sync') return sincronizar();
   if (t.id === 'btn-ajustes') return abrirAjustes();
   if (t.dataset.corregir) return abrirCorregir(t.dataset.corregir);
-  if (t.dataset.tarjeta) { var e1 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: principal(e1), destino: tarjeta(e1) }); }
+  if (t.dataset.tarjeta) { var e1 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: principal(e1), destino: tarjeta(e1), monto: e1.porPagarTarjeta > 0 ? Math.round(e1.porPagarTarjeta * 100) / 100 : '' }); }
   if (t.dataset.pagar) { var p = t.dataset.pagar.split('|'); return abrirPagado(p[0], p.slice(1).join('|')); }
   if (t.dataset.cobro) return abrirCobro(t.dataset.cobro);
   if (t.dataset.nuevaDeuda) return abrirNuevaDeuda();

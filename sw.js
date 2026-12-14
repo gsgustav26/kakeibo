@@ -1,5 +1,5 @@
 // Guarda la app en el celular para que abra sin internet. No guarda datos: esos van en el Sheet y en el almacenamiento de la app.
-const VERSION = 'kakeibo-v3';
+const VERSION = 'kakeibo-v4';
 const ARCHIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'manifest.webmanifest', 'fuentes/inter.woff2', 'fuentes/jakarta.woff2',
   'iconos/icono.svg', 'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-mascara-512.png'];
 
