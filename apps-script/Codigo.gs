@@ -216,5 +216,6 @@ function doPost(e) {
 
 function doGet(e) {
   if (!e || !e.parameter || e.parameter.k !== CLAVE) return salida_({ ok: false, error: 'clave' });
+  if (e.parameter.avisos === 'ver' && typeof verAvisos_ === 'function') return salida_(verAvisos_(e.parameter.hoy, e.parameter.hora));
   return salida_(estado_());
 }
