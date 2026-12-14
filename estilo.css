@@ -79,6 +79,8 @@ main{padding:16px;display:flex;flex-direction:column;gap:12px;max-width:640px;ma
 .btn.prim{background:var(--marca);color:var(--marca-txt);border-color:transparent}
 .btn.peligro{color:var(--mal)}
 .btn.ancho{width:100%}
+.btn:disabled{opacity:.45;pointer-events:none}
+.btn.enlace{border-color:transparent;background:none;color:var(--marca);font-weight:600}
 .fab{position:fixed;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:6;display:flex;align-items:center;gap:8px;height:56px;padding:0 22px;
   border:0;border-radius:999px;background:var(--sol);color:#fff;font-weight:700;font-size:16px;box-shadow:0 4px 14px rgba(0,0,0,.2);cursor:pointer;transition:transform .1s var(--t)}
 .fab:active{transform:scale(.96)}

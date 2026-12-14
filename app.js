@@ -69,6 +69,12 @@ function estadoVisto() {
         cuando: a.d.cuando, pagado: 0, queda: +a.d.saldo, estado: 'Activa', desde: a.d.desde, nota: a.d.nota, pendiente: true });
     }
   });
+  // el sobre principal (Colchón) es lo libre del ahorro: saldo de la cuenta menos los otros sobres (igual que el Sheet)
+  var fx = e.cuentas.find(function (c) { return c.nombre === ahorro(e); }), sp = sobrePrincipal(e);
+  if (fx && sp) {
+    var otros = e.sobres.filter(function (s) { return s.donde === fx.nombre && s.nombre !== sp; }).reduce(function (t, s) { return t + (s.saldo || 0); }, 0);
+    e.sobres.find(function (s) { return s.nombre === sp; }).saldo = Math.round(((fx.estimado || 0) - otros) * 100) / 100;
+  }
   // colores de variables siempre calculados aquí (mismo criterio que el Sheet)
   e.variables.forEach(function (v) { colorVariable(v, e); });
   return e;
@@ -86,6 +92,8 @@ function efecto(e, m, s, mesHoy) {
     cuentaMas(e, m.cuenta, v);
     var p = e.meDeben.find(function (x) { return x.nombre === m.ref; });
     if (p) { p.cobrado += v; p.falta = Math.max(0, p.monto - p.cobrado); }
+    var ru = e.sobres.find(function (x) { return x.nombre === m.ref && /^rueda/i.test(x.nombre); });
+    if (ru) ru.saldo = s > 0 ? 0 : (ru.meta || 0);
   } else if (m.tipo === 'Gasto') {
     cuentaMas(e, m.cuenta, -v);
     if (esteMes) {
@@ -102,9 +110,12 @@ function efecto(e, m, s, mesHoy) {
     cuentaMas(e, m.cuenta, -v); cuentaMas(e, m.destino, v);
     var so = e.sobres.find(function (x) { return x.nombre === m.ref; });
     if (so) { if (so.donde === m.destino) so.saldo += v; if (so.donde === m.cuenta) so.saldo -= v; }
+    // fuera del ahorro (VOO comprado en Hapi): sube con lo que llega a su lugar
+    e.sobres.forEach(function (x) { if (x !== so && x.donde && x.donde === m.destino && x.donde !== ahorro(e) && x.saldo != null) x.saldo += v; });
   } else if (m.tipo === 'Ajuste') {
     cuentaMas(e, m.cuenta, v);
     if (m.cuenta === ahorro(e)) ajusteSobre(e, sobrePrincipal(e), v);
+    if (m.seccion === 'S4 Ahorros' && m.ref) ajusteSobre(e, m.ref, v); // pasar entre sobres
   }
 }
 function colorVariable(v, e) {
@@ -148,13 +159,17 @@ function sincronizar(silencioso) {
   }).catch(function (err) {
     sinRed = true;
     if (!silencioso) aviso(String(err.message).indexOf('clave') >= 0 ? err.message : 'Sin conexión: queda guardado en el celular y se sube después');
-  }).then(function () { sincronizando = false; pintarPendientes(); pintar(); });
+  }).then(function () {
+    sincronizando = false; pintarPendientes(); pintar();
+    // si se anotó algo mientras se subía, subirlo ya
+    if (!sinRed && cola.some(function (a) { return envio.indexOf(a) < 0; })) sincronizar(true);
+  });
 }
 function encolar(a) {
   a.id = a.id || nuevoId();
   cola.push(a); LS.set('cola', cola);
   pintarPendientes(); pintar();
-  sincronizar(true).then(function () { if (cola.some(function (x) { return x.id === a.id; })) aviso('Anotado. Se sube al Sheet cuando haya internet'); });
+  sincronizar(true).then(function () { if (sinRed && cola.some(function (x) { return x.id === a.id; })) aviso('Anotado. Se sube al Sheet cuando haya internet'); });
   return a.id;
 }
 function nuevoMov(d) { d.fecha = d.fecha || hoyISO(); return encolar({ t: 'mov', d: d }); }
@@ -297,7 +312,7 @@ function vistaMes(e) {
 
   h += '<div class="card sec" style="--c:var(--s4)"><div class="fila"><h3>4 · Ahorros</h3><b class="num">' + plata(suma(aFlexi) - suma(deFlexi)) + '</b></div>' +
     lineas(grupos(aFlexi, function (m) { return 'Al ' + (m.ref || ahorro(e)); })) +
-    (deFlexi.length ? lineas(grupos(deFlexi, function (m) { return 'Sacado de ' + (m.ref || ahorro(e)); })) : '') + '</div>';
+    (deFlexi.length ? lineas(grupos(deFlexi, function (m) { return m.categoria === 'Compra VOO' ? 'Compra de VOO' : 'Sacado de ' + (m.ref || ahorro(e)); })) : '') + '</div>';
 
   h += '<div class="card"><span class="etiqueta">Movimientos del mes</span>' +
     (movs.length ? movs.slice().reverse().map(function (m) { return filaMov(m, true); }).join('') : '<p class="vacio">Nada anotado en este mes.</p>') + '</div>';
@@ -312,7 +327,8 @@ function vistaDeudas(e) {
     '<span class="grande num">' + plata(total) + '</span><p class="sub">' + activas.length + (activas.length === 1 ? ' deuda activa' : ' deudas activas') + '</p></div>';
   activas.forEach(function (d) {
     var pct = d.saldo ? d.pagado / d.saldo * 100 : 0;
-    h += '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>' + esc(d.nombre) + '</h3><span class="num">' + (d.cuota ? plata(d.cuota) : '') + '</span></div>' +
+    h += '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>' + esc(d.nombre) + '</h3>' +
+      (d.cuota ? '<span class="num">' + plata(d.cuota) + ' <span class="sub">este mes</span></span>' : (d.cuota === 0 ? '<span class="sub">Este mes no toca</span>' : '')) + '</div>' +
       barra(pct, 'var(--s1)') +
       '<div class="fila"><span class="sub">Pagado ' + plata(d.pagado) + ' de ' + plata(d.saldo) + ' · quedan <b>' + plata(d.queda) + '</b><br>' + esc([d.frecuencia, d.cuando].filter(Boolean).join(' · ')) +
       (d.pendiente ? ' · <span class="ambar">sin subir</span>' : '') + '</span>' +
@@ -335,23 +351,131 @@ function vistaDeudas(e) {
   return h;
 }
 
+// Interés que la app estima desde el último saldo real del banco (el banco manda: al escribir el saldo real se corrige)
+function interesEstimado(e) {
+  var fx = e.cuentas.find(function (c) { return c.nombre === ahorro(e); });
+  var tasa = Number(e.ajustes && e.ajustes.tasa_flexi_anual) || 0;
+  if (!fx || !tasa || !/^\d{4}-\d{2}-\d{2}$/.test(fx.fechaReal || '')) return null;
+  var dias = Math.max(0, Math.round((new Date(hoyISO()) - new Date(fx.fechaReal)) / 864e5));
+  return { dias: dias, monto: Math.max(0, fx.estimado || 0) * tasa / 365 * dias, desde: fx.fechaReal };
+}
+function vooSobres(e) {
+  return { porComprar: e.sobres.find(function (s) { return /^voo por/i.test(s.nombre); }), comprado: e.sobres.find(function (s) { return /^voo compr/i.test(s.nombre); }) };
+}
+function mesDeCompraVOO(e) {
+  var meses = String((e.ajustes && e.ajustes.voo_meses_compra) || '').split(',').map(function (x) { return Number(x); });
+  return meses.indexOf(new Date().getMonth() + 1) >= 0;
+}
 function vistaAhorros(e) {
-  var flexi = e.cuentas.find(function (c) { return c.nombre === ahorro(e); });
-  var h = '<div class="card"><span class="etiqueta">En ' + esc(ahorro(e)) + '</span><span class="grande num">' + plata(flexi ? flexi.estimado : 0) + '</span>' +
-    '<p class="sub">Interés ' + (e.ajustes && e.ajustes.tasa_flexi_anual ? (Number(e.ajustes.tasa_flexi_anual) * 100).toLocaleString('es-EC') + ' % al año' : '') + '. Corrige con el saldo del banco desde Inicio: la diferencia queda como interés.</p>' +
-    '<button class="btn prim ancho" type="button" data-al-flexi="1">' + svg('i-flechas', 'p') + 'Mover al ahorro</button></div>';
+  var a = ahorro(e), flexi = e.cuentas.find(function (c) { return c.nombre === a; });
+  var tasa = Number(e.ajustes && e.ajustes.tasa_flexi_anual) || 0;
+  var ie = interesEstimado(e);
+  var ganado = e.movs.filter(function (m) { return m.tipo === 'Ajuste' && m.cuenta === a; }).reduce(function (t, m) { return t + m.monto; }, 0);
+  var h = '<div class="card"><span class="etiqueta">En ' + esc(a) + '</span><span class="grande num">' + plata(flexi ? flexi.estimado : 0) + '</span>' +
+    (ie && ie.dias > 0 ? '<p class="sub">Interés estimado desde el ' + esc(fechaCorta(ie.desde)) + ': <b class="verde">≈ +' + plata(ie.monto, true) + '</b>' +
+      (tasa ? ' (' + (tasa * 100).toLocaleString('es-EC') + ' % al año)' : '') + '. Se confirma cuando escribas el saldo del banco.</p>'
+      : (ie ? '<p class="sub">Al día con el saldo del banco (hoy).</p>' : '')) +
+    (ganado ? '<p class="sub">Interés y ajustes del banco anotados: <b class="num">' + plata(ganado) + '</b></p>' : '') +
+    '<div class="dos"><button class="btn prim" type="button" data-al-flexi="1">' + svg('i-mas', 'p') + 'Meter</button>' +
+    '<button class="btn" type="button" data-corregir="' + esc(a) + '">' + svg('i-lapiz', 'p') + 'Saldo del banco</button></div></div>';
+
+  var voo = vooSobres(e), vooCompra = Number(e.ajustes && e.ajustes.voo_compra) || 0;
+  var compradoMes = voo.porComprar && e.movs.some(function (m) { return m.tipo === 'Mover' && m.ref === voo.porComprar.nombre && m.cuenta === a && m.destino !== principal(e) && mesDe(m.fecha) === mesDe(hoyISO()) && m.categoria === 'Compra VOO'; });
+  if (voo.porComprar && vooCompra && mesDeCompraVOO(e) && !compradoMes) {
+    var listo = (voo.porComprar.saldo || 0) >= vooCompra - 0.005;
+    h += '<div class="card sec" style="--c:var(--s3)"><div class="fila"><h3>' + svg('i-campana', 'p') + ' Este mes toca comprar VOO</h3></div>' +
+      '<p class="sub">' + (listo ? 'Ya tienes ' + plata(voo.porComprar.saldo) + ' apartados. Compra ' + plata(vooCompra) + ' en ' + esc((voo.comprado || {}).donde || 'Hapi') + ' y anótalo aquí.'
+        : 'Llevas ' + plata(voo.porComprar.saldo || 0) + ' de ' + plata(vooCompra) + '. Aparta lo que falta antes de comprar.') + '</p>' +
+      (listo ? '<button class="btn prim ancho" type="button" data-voo="1">' + svg('i-check', 'p') + 'Ya compré VOO</button>' : '') + '</div>';
+  }
+
+  var enFlexi = sobresFlexi(e), sp = sobrePrincipal(e);
   e.sobres.forEach(function (s) {
     if (s.saldo == null && !s.meta) {
       h += '<div class="card"><div class="fila"><h3>' + esc(s.nombre) + '</h3><span class="sub">' + esc(s.donde) + '</span></div><p class="sub">' + esc(s.nota) + '</p></div>';
       return;
     }
     var japon = /jap/i.test(s.nombre), color = japon ? 'var(--sakura)' : 'var(--s4)';
-    var pct = s.meta ? (s.saldo || 0) / s.meta * 100 : 0;
-    h += '<div class="card sec" style="--c:' + color + '"><div class="fila"><h3>' + esc(s.nombre) + '</h3><b class="num">' + plata(s.saldo) + '</b></div>' +
-      (s.meta ? barra(pct, color) + '<p class="sub">Meta ' + plata(s.meta) + (s.para ? ' · ' + esc(fechaTexto(s.para)) : '') + ' · ' + Math.round(pct) + ' %</p>' : '') +
-      (s.nota ? '<p class="sub">' + esc(s.nota) + '</p>' : '') + '</div>';
+    var pct = s.meta ? (s.saldo || 0) / s.meta * 100 : 0, esRueda = /^rueda/i.test(s.nombre);
+    h += '<div class="card sec" style="--c:' + color + '"><div class="fila"><h3>' + esc(s.nombre) + '</h3><b class="num">' + plata(s.saldo) + '</b></div>';
+    if (esRueda) {
+      h += (s.saldo ? '<p class="sub">Por cobrar' + (s.para ? ' el ' + esc(/^\d{4}-\d{2}-\d{2}$/.test(s.para) ? fechaCorta(s.para) : s.para) : '') + '. Cuando te den el pozo, anótalo y entra a ' + esc(a) + '.</p>' +
+        '<button class="btn ancho" type="button" data-pozo="' + esc(s.nombre) + '">' + svg('i-check', 'p') + 'Me dieron el pozo</button>'
+        : '<p class="sub"><span class="pildora verde">' + svg('i-check', 'p') + 'Cobrado</span></p>');
+    } else {
+      h += (s.meta ? barra(pct, color) + '<p class="sub">Meta ' + plata(s.meta) + (s.para ? ' · ' + esc(fechaTexto(s.para)) : '') + ' · ' + Math.round(pct) + ' %</p>' : '');
+      if (s.nombre === sp) h += '<p class="sub">Es lo libre de ' + esc(a) + ': lo que no está en otro sobre. Aquí cae el interés.</p>';
+      if (enFlexi.indexOf(s.nombre) >= 0) {
+        h += '<div class="dos"><button class="btn" type="button" data-meter="' + esc(s.nombre) + '">' + svg('i-mas', 'p') + 'Meter</button>' +
+          '<button class="btn" type="button" data-sacar="' + esc(s.nombre) + '"' + ((s.saldo || 0) <= 0 ? ' disabled' : '') + '>' + svg('i-flechas', 'p') + 'Sacar</button></div>' +
+          (enFlexi.length > 1 ? '<button class="btn ancho enlace" type="button" data-pasar="' + esc(s.nombre) + '">Pasar a otro sobre</button>' : '');
+      }
+    }
+    h += (s.nota && s.nombre !== sp ? '<p class="sub">' + esc(s.nota) + '</p>' : '') + '</div>';
   });
   return h;
+}
+
+// Pasar plata entre sobres del ahorro: no sale del banco, solo cambia de sobre.
+// El sobre principal no se anota (es lo que sobra); los demás llevan un «Ajuste» de S4 Ahorros con su nombre.
+function abrirEntreSobres(desde) {
+  var e = estadoVisto(); if (!e) return;
+  var sb = sobresFlexi(e), sp = sobrePrincipal(e), est = { desde: desde || sp, hacia: '' };
+  function saldo(n) { var s = e.sobres.find(function (x) { return x.nombre === n; }); return s ? s.saldo || 0 : 0; }
+  function cuerpo() {
+    if (!est.hacia || est.hacia === est.desde) est.hacia = sb.filter(function (n) { return n !== est.desde; })[0];
+    return '<div class="campo"><span>Sale de</span>' + chips('desde', sb.map(function (n) { return { v: n, t: n + ' · ' + plata(saldo(n)) }; }), est.desde) + '</div>' +
+      '<div class="campo"><span>Va a</span>' + chips('hacia', sb.filter(function (n) { return n !== est.desde; }), est.hacia) + '</div>';
+  }
+  var html = cabecera('Pasar entre sobres') + '<form novalidate>' +
+    '<label class="campo"><span>Monto</span><input class="monto-in num" name="monto" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>' +
+    '<div id="cuerpo"></div><p class="ayuda">La plata sigue en ' + esc(ahorro(e)) + '; solo cambia de sobre.</p>' +
+    '<button class="btn prim ancho" type="submit">' + svg('i-check', 'p') + 'Pasar</button></form>';
+  abrirHoja(html, function (hoja) {
+    function repintar() {
+      $('#cuerpo', hoja).innerHTML = cuerpo();
+      enlazarChips($('#cuerpo', hoja), function (g, v) { est[g] = v; if (g === 'desde') repintar(); });
+    }
+    repintar();
+    setTimeout(function () { $('[name=monto]', hoja).focus(); }, 300);
+    $('form', hoja).onsubmit = function (ev) {
+      ev.preventDefault();
+      var m = leerMonto($('[name=monto]', hoja));
+      if (!(m > 0)) { aviso('Escribe el monto'); return; }
+      if (m > saldo(est.desde) + 0.005) { aviso('En ' + est.desde + ' solo hay ' + plata(saldo(est.desde))); return; }
+      var base = { fecha: hoyISO(), tipo: 'Ajuste', seccion: 'S4 Ahorros', categoria: 'Entre sobres', cuenta: '' };
+      var acciones = [];
+      if (est.desde !== sp) acciones.push({ t: 'mov', d: Object.assign({}, base, { ref: est.desde, monto: -m, nota: 'Pasa a ' + est.hacia }) });
+      if (est.hacia !== sp) acciones.push({ t: 'mov', d: Object.assign({}, base, { ref: est.hacia, monto: m, nota: 'Viene de ' + est.desde }) });
+      cerrarHoja();
+      acciones.slice(0, -1).forEach(function (x) { x.id = nuevoId(); cola.push(x); });
+      encolar(acciones[acciones.length - 1]);
+      aviso(plata(m) + ' pasados a ' + est.hacia);
+    };
+  });
+}
+
+// Compra de VOO: sale del ahorro (sobre «VOO por comprar») y queda como «VOO comprado»
+function abrirCompraVOO() {
+  var e = estadoVisto(); if (!e) return;
+  var voo = vooSobres(e); if (!voo.porComprar) return;
+  var monto = Number(e.ajustes && e.ajustes.voo_compra) || voo.porComprar.saldo || 0, lugar = (voo.comprado || {}).donde || 'Hapi';
+  var html = cabecera('Compré VOO') + '<form novalidate>' +
+    '<label class="campo"><span>¿Cuánto mandaste a ' + esc(lugar) + '?</span><input class="monto-in num" name="monto" inputmode="decimal" value="' + String(monto.toFixed(2)).replace('.', ',') + '"></label>' +
+    '<label class="campo"><span>Fecha</span><input type="date" name="fecha" value="' + hoyISO() + '"></label>' +
+    '<p class="ayuda">Sale de ' + esc(ahorro(e)) + ' (sobre ' + esc(voo.porComprar.nombre) + ') y se suma a ' + esc(voo.comprado ? voo.comprado.nombre : 'VOO comprado') + '.</p>' +
+    '<button class="btn prim ancho" type="submit">' + svg('i-check', 'p') + 'Guardar compra</button></form>';
+  abrirHoja(html, function (hoja) {
+    $('form', hoja).onsubmit = function (ev) {
+      ev.preventDefault();
+      var m = leerMonto($('[name=monto]', hoja));
+      if (!(m > 0)) { aviso('Escribe el monto'); return; }
+      cerrarHoja();
+      nuevoMov({ fecha: $('[name=fecha]', hoja).value || hoyISO(), tipo: 'Mover', seccion: 'Mover', categoria: 'Compra VOO', monto: m,
+        cuenta: ahorro(e), destino: lugar, ref: voo.porComprar.nombre });
+      petalos(); aviso('Compra de VOO guardada');
+    };
+  });
 }
 function fechaTexto(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) ? (function (p) { return MESES[+p[1] - 1].slice(0, 3) + '-' + p[0]; })(s.split('-')) : s; }
 
@@ -531,13 +655,15 @@ function abrirPagado(tipo, nombre) {
   var e = estadoVisto(), item, monto, cuenta;
   if (tipo === 'deuda') {
     item = e.deudas.find(function (d) { return d.nombre === nombre; }); if (!item) return;
-    monto = Math.min(item.cuota || item.queda, item.queda); cuenta = item.desde || principal(e);
+    // cuota 0 = este mes no toca (cuotas por mes del Sheet): el monto queda en blanco para escribirlo
+    monto = item.cuota === 0 ? null : Math.min(item.cuota || item.queda, item.queda); cuenta = item.desde || principal(e);
   } else {
     item = e.fijos.find(function (f) { return f.nombre === nombre; }); if (!item) return;
     monto = item.frecuencia === 'Mensual' ? Math.max(0, item.monto - item.pagadoMes) || item.monto : item.monto; cuenta = item.cuenta || principal(e);
   }
   var html = cabecera('Pagado: ' + nombre) + '<form novalidate>' +
-    '<label class="campo"><span>Monto</span><input class="monto-in num" name="monto" inputmode="decimal" value="' + String(monto.toFixed(2)).replace('.', ',') + '"></label>' +
+    '<label class="campo"><span>Monto</span><input class="monto-in num" name="monto" inputmode="decimal" placeholder="0,00" value="' + (monto == null ? '' : String(monto.toFixed(2)).replace('.', ',')) + '"></label>' +
+    (tipo === 'deuda' && item.cuota === 0 ? '<p class="ayuda">Según tu plan, este mes no toca cuota. Si igual pagas, escribe cuánto.</p>' : '') +
     '<div class="campo"><span>Se pagó con</span>' + chips('cuenta', nombresCuentas(e, true), cuenta) + '</div>' +
     '<label class="campo"><span>Fecha</span><input type="date" name="fecha" value="' + hoyISO() + '"></label>' +
     (tipo === 'deuda' ? '<p class="ayuda">Quedan ' + plata(item.queda) + '. Al llegar a cero se cierra sola.</p>' : '') +
@@ -723,15 +849,18 @@ var DEMO = {
   ],
   sobres: [
     { nombre: 'Colchón', donde: 'Ahorros', meta: 1500, para: 'sep-2027', saldo: 420, nota: 'Ejemplo de sobre' },
-    { nombre: 'Japón', donde: 'Ahorros', meta: 1900, para: 'oct-2027', saldo: 60, nota: '' }
+    { nombre: 'VOO por comprar', donde: 'Ahorros', aporte: '75', meta: 150, para: 'Cada 2 meses', saldo: 150, nota: 'Ejemplo' },
+    { nombre: 'Japón', donde: 'Ahorros', meta: 1900, para: 'oct-2027', saldo: 60, nota: '' },
+    { nombre: 'Rueda (ejemplo)', donde: 'Rueda', meta: 360, para: '2027-03-23', saldo: 360, nota: '' },
+    { nombre: 'VOO comprado', donde: 'Hapi', saldo: 0, nota: 'Lo ya invertido' }
   ],
   cuentas: [
     { nombre: 'Banco', tipo: 'Débito', estimado: 310.5, real: 310.5, fechaReal: hoyISO() },
-    { nombre: 'Ahorros', tipo: 'Ahorro (4,75 % al año)', estimado: 480, real: 480, fechaReal: hoyISO() },
+    { nombre: 'Ahorros', tipo: 'Ahorro (4,75 % al año)', estimado: 630, real: 630, fechaReal: (function () { var d = new Date(Date.now() - 20 * 864e5); return d.getFullYear() + '-' + dos(d.getMonth() + 1) + '-' + dos(d.getDate()); })() },
     { nombre: 'Efectivo', tipo: 'Efectivo', estimado: 25, real: null, fechaReal: '' },
     { nombre: 'Tarjeta', tipo: 'Tarjeta (lo que se debe)', estimado: 6, real: null, fechaReal: '' }
   ],
-  ajustes: { tasa_flexi_anual: 0.0475, margen_topes: 0.1 },
+  ajustes: { tasa_flexi_anual: 0.0475, margen_topes: 0.1, voo_compra: 150, voo_meses_compra: '1,2,3,4,5,6,7,8,9,10,11,12', categorias_ingreso: 'Sueldo, Negocio, Cobro, Pozo de la rueda, Otro' },
   movs: [
     { fecha: hoyISO(), tipo: 'Gasto', seccion: 'S3 Variables', categoria: 'Gustos', subtipo: 'Juegos', monto: 15, cuenta: 'Banco', destino: '', ref: '', nota: 'Ejemplo', id: 'demo1' },
     { fecha: hoyISO(), tipo: 'Ingreso', seccion: 'Ingreso', categoria: 'Negocio', subtipo: '', monto: 35, cuenta: 'Banco', destino: '', ref: '', nota: 'Ejemplo', id: 'demo2' }
@@ -759,6 +888,18 @@ document.addEventListener('click', function (ev) {
   if (t.dataset.nuevaDeuda) return abrirNuevaDeuda();
   if (t.dataset.borrar) return confirmarBorrar(t.dataset.borrar);
   if (t.dataset.alFlexi) { var e2 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: principal(e2), destino: ahorro(e2), ref: sobrePrincipal(e2) }); }
+  if (t.dataset.meter) {
+    var e3 = estadoVisto(), s3 = e3.sobres.find(function (x) { return x.nombre === t.dataset.meter; }), ap = Number(s3 && s3.aporte);
+    return abrirAnotar({ tipo: 'Mover', cuenta: principal(e3), destino: ahorro(e3), ref: t.dataset.meter, monto: ap > 0 ? ap : '' });
+  }
+  if (t.dataset.sacar) { var e4 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: ahorro(e4), destino: principal(e4), ref: t.dataset.sacar }); }
+  if (t.dataset.pasar) return abrirEntreSobres(t.dataset.pasar);
+  if (t.dataset.voo) return abrirCompraVOO();
+  if (t.dataset.pozo) {
+    var e5 = estadoVisto(), s5 = e5.sobres.find(function (x) { return x.nombre === t.dataset.pozo; });
+    var catPozo = String((e5.ajustes && e5.ajustes.categorias_ingreso) || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return /pozo/i.test(x); })[0] || 'Pozo de la rueda';
+    return abrirAnotar({ tipo: 'Ingreso', categoria: catPozo, cuenta: ahorro(e5), monto: s5 ? s5.meta : '' });
+  }
   if (t.dataset.mes) {
     var ym = (mesVer || mesDe(hoyISO())).split('-'), d = new Date(+ym[0], +ym[1] - 1 + Number(t.dataset.mes), 1);
     mesVer = d.getFullYear() + '-' + dos(d.getMonth() + 1); pintar();
