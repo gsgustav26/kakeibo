@@ -9,6 +9,6 @@ Este repositorio tiene **solo código**. Los datos viven en un Google Sheet priv
 - `apps-script/Codigo.gs`: el puente con el Sheet (Apps Script implementado como aplicación web). En el repositorio la clave es un marcador.
 - `herramientas/hacer_iconos.py`: saca los PNG del ícono.
 
-Para verla con datos inventados, ábrela y toca «Probar con datos inventados».
+Para verla con datos inventados, ábrela con `#demo` al final del enlace.
 
 Fuentes: Inter y Plus Jakarta Sans (OFL). Íconos: Lucide (ISC).

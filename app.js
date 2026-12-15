@@ -823,31 +823,34 @@ function abrirAjustes() {
 // ---------- primera vez: conectar ----------
 function vistaConexion() {
   return '<div class="card conexion"><h2>Conecta tu Sheet</h2>' +
-    '<p class="sub">Abre en este celular el enlace de conexión que te dio Claude, o pega aquí los dos datos.</p>' +
-    '<label class="campo"><span>Enlace del Sheet (aplicación web)</span><input id="cx-url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>' +
-    '<label class="campo"><span>Clave</span><input id="cx-k" autocomplete="off"></label>' +
-    '<button class="btn prim ancho" type="button" id="cx-ok">' + svg('i-check', 'p') + 'Conectar</button>' +
-    '<button class="btn ancho" type="button" id="cx-demo">Probar con datos inventados</button></div>';
+    '<p class="sub">Copia el enlace de conexión que te dio Claude y pégalo aquí. Se hace una sola vez: el celular lo recuerda.</p>' +
+    '<label class="campo"><span>Enlace de conexión</span><input id="cx-url" inputmode="url" autocomplete="off" placeholder="https://…#u=…&k=…"></label>' +
+    '<label class="campo"><span>Clave (solo si el enlace no la trae)</span><input id="cx-k" autocomplete="off"></label>' +
+    '<button class="btn prim ancho" type="button" id="cx-ok">' + svg('i-check', 'p') + 'Conectar</button></div>';
 }
 function enlazarConexion() {
   $('#cx-ok').onclick = function () {
     var url = $('#cx-url').value.trim(), k = $('#cx-k').value.trim();
+    var i = url.indexOf('#');
+    if (i >= 0) { var p = new URLSearchParams(url.slice(i + 1)); if (p.get('u')) { url = p.get('u'); k = p.get('k') || k; } }
     if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url) || !k) { aviso('Revisa el enlace y la clave'); return; }
     conectar(url, k);
   };
-  $('#cx-demo').onclick = function () { cfg = { demo: true }; LS.set('cfg', cfg); servidor = copia(DEMO); LS.set('estado', servidor); pintar(); };
 }
 function conectar(url, k) {
   cfg = { url: url, k: k }; LS.set('cfg', cfg); servidor = null; cola = []; LS.set('cola', cola);
   pintar();
   sincronizar().then(function () {
     if (!servidor) { aviso('No pude leer el Sheet. Revisa el enlace y la clave'); LS.del('cfg'); cfg = null; pintar(); }
-    else aviso('Conectado a tu Sheet');
+    else { aviso('Conectado a tu Sheet'); guardarFijo(); }
   });
 }
+// Pide al celular no borrar lo guardado (la conexión) aunque pase tiempo sin abrir la app.
+function guardarFijo() { try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {} }
 function leerEnlaceConexion() {
   var h = location.hash.slice(1);
   if (!h) return;
+  if (h === 'demo') { history.replaceState(null, '', location.pathname + location.search); cfg = { demo: true }; LS.set('cfg', cfg); servidor = copia(DEMO); LS.set('estado', servidor); return; }
   var p = new URLSearchParams(h), url = p.get('u'), k = p.get('k');
   history.replaceState(null, '', location.pathname + location.search);
   if (url && k && /^https:\/\/script\.google\.com\//.test(url)) conectar(url, k);
@@ -963,7 +966,7 @@ document.addEventListener('visibilitychange', function () { if (!document.hidden
 leerEnlaceConexion();
 pintarPendientes();
 pintar();
-if (cfg && !cfg.demo) sincronizar(true);
+if (cfg && !cfg.demo) { sincronizar(true); guardarFijo(); }
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').then(function (reg) { reg.update(); });
