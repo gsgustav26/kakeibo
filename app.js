@@ -1,7 +1,7 @@
 /* Kakeibo · app del celular. Los datos viven en el Sheet del dueño; aquí solo hay código.
    Guarda en el celular: la conexión (enlace + clave), la última copia del Sheet y la cola de lo anotado sin internet. */
 'use strict';
-var VERSION = '1.0.0';
+var VERSION = '1.1.0';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 
@@ -15,6 +15,7 @@ var cfg = LS.get('cfg', null);      // { url, k } o { demo: true }
 var servidor = LS.get('estado', null); // última copia del Sheet
 var cola = LS.get('cola', []);      // acciones pendientes de subir
 var vista = 'inicio';
+var tarjetaVer = '';                // tarjeta elegida en la pantalla Tarjetas
 var mesVer = null;                  // 'yyyy-mm' en la pantalla Mes
 var sincronizando = false, sinRed = false;
 
@@ -46,6 +47,42 @@ function cuentaTipo(e, re) { var c = e.cuentas.find(function (x) { return re.tes
 function principal(e) { return cuentaTipo(e, /d[ée]bito/i) || (e.cuentas[0] || {}).nombre || ''; }
 function ahorro(e) { return cuentaTipo(e, /^ahorro/i); }
 function tarjeta(e) { return cuentaTipo(e, /tarjeta/i); }
+// Todas las tarjetas (cuentas de tipo «Tarjeta»). Si en Deudas hay una con el mismo nombre, esa es su parte diferida en cuotas.
+function tarjetas(e) { return e.cuentas.filter(function (c) { return /tarjeta/i.test(c.tipo); }).map(function (c) { return c.nombre; }); }
+function esTarjeta(e, n) { return !!n && tarjetas(e).indexOf(n) >= 0; }
+function redondo(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+function comprasTarjeta(e, t) { // compras aún sin pagar, sin contar lo diferido
+  var c = e.cuentas.find(function (x) { return x.nombre === t; });
+  return Math.max(0, redondo(t === tarjeta(e) ? e.porPagarTarjeta : (c && c.estimado)));
+}
+function diferidoTarjeta(e, t) { return e.deudas.find(function (d) { return d.nombre === t && d.queda > 0; }) || null; }
+function cuotaPendiente(e, d) {
+  if (!d || !d.cuota) return 0;
+  var mes = mesDe(hoyISO());
+  var pagado = e.movs.filter(function (m) { return m.tipo === 'Pago' && m.ref === d.nombre && mesDe(m.fecha) === mes && m.categoria !== 'Corrección'; })
+    .reduce(function (s, m) { return s + m.monto; }, 0);
+  return redondo(Math.min(d.queda, Math.max(0, d.cuota - pagado)));
+}
+// Un pago a la tarjeta cubre primero la cuota del mes, luego las compras y, si sobra, adelanta lo diferido
+function partesPago(e, t, monto) {
+  var d = diferidoTarjeta(e, t), compras = comprasTarjeta(e, t);
+  if (!d) return { deuda: 0, compras: monto };
+  var deuda = Math.min(monto, cuotaPendiente(e, d)), resto = redondo(monto - deuda);
+  var aCompras = Math.min(resto, compras); resto = redondo(resto - aCompras);
+  var extra = Math.min(resto, redondo(d.queda - deuda)); resto = redondo(resto - extra);
+  return { deuda: redondo(deuda + extra), compras: redondo(aCompras + resto) };
+}
+function pagarTarjeta(e, t, monto, cuenta, fecha, nota) {
+  var p = partesPago(e, t, monto), acciones = [];
+  if (p.deuda > 0) acciones.push({ t: 'mov', d: { fecha: fecha, tipo: 'Pago', seccion: 'S1 Deudas', categoria: 'Deuda', monto: p.deuda, cuenta: cuenta, ref: t, nota: nota || '' } });
+  if (p.compras > 0) acciones.push({ t: 'mov', d: { fecha: fecha, tipo: 'Mover', seccion: 'Mover', categoria: 'Pagar tarjeta', monto: p.compras, cuenta: cuenta, destino: t, ref: '', nota: nota || '' } });
+  encolarVarias(acciones);
+}
+function encolarVarias(acciones) {
+  if (!acciones.length) return;
+  acciones.slice(0, -1).forEach(function (x) { x.id = nuevoId(); cola.push(x); });
+  encolar(acciones[acciones.length - 1]);
+}
 function sobrePrincipal(e) { return sobresFlexi(e)[0] || ''; }
 function estadoVisto() {
   if (!servidor) return null;
@@ -81,7 +118,7 @@ function estadoVisto() {
 }
 function ajusteSobre(e, nombre, d) { var s = e.sobres.find(function (x) { return x.nombre === nombre; }); if (s) s.saldo = (s.saldo || 0) + d; }
 function cuentaMas(e, nombre, d) {
-  if (nombre && nombre === tarjeta(e)) { e.porPagarTarjeta -= d; var t = e.cuentas.find(function (x) { return x.nombre === nombre; }); if (t) t.estimado = (t.estimado || 0) - d; return; }
+  if (esTarjeta(e, nombre)) { if (nombre === tarjeta(e)) e.porPagarTarjeta -= d; var t = e.cuentas.find(function (x) { return x.nombre === nombre; }); if (t) t.estimado = (t.estimado || 0) - d; return; }
   var c = e.cuentas.find(function (x) { return x.nombre === nombre; });
   if (c) c.estimado = (c.estimado || 0) + d;
 }
@@ -181,10 +218,10 @@ function pintar() {
   $('#fab').classList.toggle('oculto', !e);
   if (!cfg) { $('#titulo').textContent = 'Kakeibo'; $('#subtitulo').textContent = 'Conectar con tu Sheet'; main.innerHTML = vistaConexion(); enlazarConexion(); return; }
   if (!e) { main.innerHTML = '<div class="esq"></div><div class="esq"></div><div class="esq"></div>'; return; }
-  var titulos = { inicio: 'Hola' + (e.ajustes && e.ajustes.nombre ? ', ' + e.ajustes.nombre : ''), mes: 'Tu mes', deudas: 'Deudas', ahorros: 'Ahorros' };
+  var titulos = { inicio: 'Hola' + (e.ajustes && e.ajustes.nombre ? ', ' + e.ajustes.nombre : ''), mes: 'Tu mes', tarjetas: 'Tarjetas', deudas: 'Deudas', ahorros: 'Ahorros' };
   $('#titulo').textContent = titulos[vista];
   $('#subtitulo').textContent = (cfg.demo ? 'Modo de prueba · ' : '') + fechaCorta(hoyISO());
-  main.innerHTML = ({ inicio: vistaInicio, mes: vistaMes, deudas: vistaDeudas, ahorros: vistaAhorros })[vista](e);
+  main.innerHTML = ({ inicio: vistaInicio, mes: vistaMes, tarjetas: vistaTarjetas, deudas: vistaDeudas, ahorros: vistaAhorros })[vista](e);
 }
 
 function barra(pct, color, tope) {
@@ -218,7 +255,7 @@ function filaMov(m, conBorrar) {
     (conBorrar && m.id ? '<button class="icono-btn" type="button" data-borrar="' + esc(m.id) + '" aria-label="Borrar este movimiento">' + svg('i-basura', 'p') + '</button>' : '') + '</div>';
 }
 
-function cuentasVisibles(e) { return e.cuentas.filter(function (c) { return c.tipo.indexOf('solo ver') < 0 && c.nombre !== tarjeta(e); }); }
+function cuentasVisibles(e) { return e.cuentas.filter(function (c) { return c.tipo.indexOf('solo ver') < 0 && !esTarjeta(e, c.nombre); }); }
 
 function pendientesDelMes(e) {
   var mes = mesDe(hoyISO()), lista = [];
@@ -250,20 +287,63 @@ function vencida(txt) {
   return new Date(+m[3], mes, +m[1], 23, 59) < new Date();
 }
 
-// Tarjeta de crédito: lo que se debe, los cargos desde el último pago y el botón para pagarla
-function vistaTarjeta(e) {
-  var t = tarjeta(e);
-  if (!t) return '';
-  var desde = e.movs.filter(function (m) { return m.tipo === 'Mover' && m.destino === t; }).map(function (m) { return m.fecha; }).sort().pop() || '';
-  var cargos = e.movs.filter(function (m) { return m.tipo === 'Gasto' && m.cuenta === t && m.fecha >= desde; });
-  var debe = Math.max(0, e.porPagarTarjeta || 0);
-  var h = '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>Tarjeta ' + esc(t) + '</h3><b class="num ' + (debe > 0.005 ? 'rojo' : '') + '">' + plata(debe) + '</b></div>';
-  h += cargos.length ? cargos.slice().reverse().map(function (m) { return filaMov(m, false); }).join('')
-    : '<p class="vacio">Sin cargos. Lo que pagues con la ' + esc(t) + ' (fijos con «Pagado» o un gasto en «Anotar») aparece aquí.</p>';
-  h += '<p class="ayuda">Paga lo que diga el estado de cuenta (corta el 19). Al pagar, sale de ' + esc(principal(e)) + '.</p>';
-  h += '<button class="btn enlace" type="button" data-corregir-deuda="__tarjeta">' + svg('i-lapiz', 'p') + 'Corregir con el estado de cuenta</button>';
-  if (debe > 0.005) h += '<button class="btn prim ancho" type="button" data-tarjeta="1">' + svg('i-check', 'p') + 'Pagué la ' + esc(t) + '</button>';
-  return h + '</div>';
+// Tarjetas: una pestaña por tarjeta, con lo que se debe, las compras desde el último pago y los botones para anotar y pagar
+function vistaTarjetas(e) {
+  var ts = tarjetas(e);
+  if (!ts.length) return '<div class="card"><p class="vacio">No hay tarjetas en tu Sheet.</p></div>';
+  if (ts.indexOf(tarjetaVer) < 0) tarjetaVer = ts[0];
+  var t = tarjetaVer, d = diferidoTarjeta(e, t), compras = comprasTarjeta(e, t), debe = redondo(compras + (d ? d.queda : 0)), cuota = cuotaPendiente(e, d);
+  var h = ts.length > 1 ? '<div class="seg" role="tablist" aria-label="Tarjeta">' + ts.map(function (n) {
+    return '<button type="button" role="tab" data-ver-tarjeta="' + esc(n) + '" class="' + (n === t ? 'on' : '') + '" aria-selected="' + (n === t) + '">' + esc(n) + '</button>';
+  }).join('') + '</div>' : '';
+  h += '<div class="card sec" style="--c:var(--s1)"><span class="etiqueta">Debes en la ' + esc(t) + '</span><span class="grande num">' + plata(debe) + '</span>';
+  if (d) {
+    h += '<div class="fila"><span class="sub">Compras sin pagar</span><span class="num">' + plata(compras) + '</span></div>' +
+      '<div class="fila"><span class="sub">Saldo anterior y cuotas</span><span class="num">' + plata(d.queda) + '</span></div>' +
+      (cuota > 0 ? '<div class="fila"><span class="sub">De eso, toca este mes</span><b class="num">' + plata(cuota) + '</b></div>' : '');
+  }
+  h += '<button class="btn prim ancho" type="button" data-gasto-tarjeta="' + esc(t) + '">' + svg('i-mas', 'p') + 'Anotar gasto con la ' + esc(t) + '</button>';
+  if (debe > 0.005) h += '<button class="btn ancho" type="button" data-pagar-tarjeta="' + esc(t) + '">' + svg('i-check', 'p') + 'Pagué la ' + esc(t) + '</button>';
+  h += '<button class="btn enlace" type="button" data-corregir-deuda="__t:' + esc(t) + '">' + svg('i-lapiz', 'p') + 'Corregir con lo que dice el banco</button></div>';
+
+  var cupo = Number(e.ajustes && e.ajustes.cupo_tarjetas) || 0;
+  if (cupo) {
+    var usado = ts.reduce(function (s, n) { var x = diferidoTarjeta(e, n); return s + comprasTarjeta(e, n) + (x ? x.queda : 0); }, 0), libre = redondo(cupo - usado);
+    h += '<div class="card"><div class="fila"><span class="etiqueta">Cupo libre (estimado)</span><b class="num ' + (libre < 0 ? 'rojo' : '') + '">' + plata(libre) + '</b></div>' +
+      barra(usado / cupo * 100, usado > cupo * 0.9 ? 'var(--mal)' : 'var(--s2)') + '<p class="sub">Usado ' + plata(usado) + ' de ' + plata(cupo) + (ts.length > 1 ? ', compartido entre tus tarjetas' : '') + '.</p></div>';
+  }
+
+  var pago = function (m) { return m.categoria !== 'Corrección' && ((m.tipo === 'Mover' && m.destino === t) || (m.tipo === 'Pago' && m.ref === t)); };
+  var desde = e.movs.filter(pago).map(function (m) { return m.fecha; }).sort().pop() || '';
+  var gastos = e.movs.filter(function (m) { return m.tipo === 'Gasto' && m.cuenta === t; });
+  var nuevos = gastos.filter(function (m) { return m.fecha >= desde; });
+  h += '<div class="card"><span class="etiqueta">' + (desde ? 'Compras desde el pago del ' + esc(fechaCorta(desde)) : 'Compras') + '</span>' +
+    (nuevos.length ? nuevos.slice().reverse().map(function (m) { return filaMov(m, true); }).join('') : '<p class="vacio">Sin compras nuevas.</p>') + '</div>';
+  var antes = e.movs.filter(function (m) { return pago(m) || (gastos.indexOf(m) >= 0 && nuevos.indexOf(m) < 0); }).slice(-10).reverse();
+  if (antes.length) h += '<div class="card"><span class="etiqueta">Pagos y compras anteriores</span>' + antes.map(function (m) { return filaMov(m, false); }).join('') + '</div>';
+  return h;
+}
+
+function abrirPagarTarjeta(t) {
+  var e = estadoVisto(); if (!e) return;
+  var d = diferidoTarjeta(e, t), sugerido = redondo(comprasTarjeta(e, t) + cuotaPendiente(e, d));
+  var html = cabecera('Pagué la ' + t) + '<form novalidate>' +
+    '<label class="campo"><span>¿Cuánto pagaste?</span><input class="monto-in num" name="monto" inputmode="decimal" autocomplete="off" placeholder="0,00" value="' + (sugerido > 0 ? sugerido.toFixed(2).replace('.', ',') : '') + '"></label>' +
+    '<div class="campo"><span>¿De dónde salió?</span>' + chips('cuenta', nombresCuentas(e, false), principal(e)) + '</div>' +
+    '<label class="campo"><span>Fecha</span><input type="date" name="fecha" value="' + hoyISO() + '"></label>' +
+    '<p class="ayuda">Pon lo que pagaste según el estado de cuenta.' + (d ? ' Primero cubre la cuota del mes y luego las compras.' : '') + '</p>' +
+    '<button class="btn prim ancho" type="submit">' + svg('i-check', 'p') + 'Confirmar pago</button></form>';
+  abrirHoja(html, function (hoja) {
+    enlazarChips(hoja);
+    $('form', hoja).onsubmit = function (ev) {
+      ev.preventDefault();
+      var m = leerMonto($('[name=monto]', hoja)), cuenta = elegido(hoja, 'cuenta'), fecha = $('[name=fecha]', hoja).value || hoyISO();
+      if (!(m > 0)) { aviso('Escribe el monto'); return; }
+      cerrarHoja();
+      pagarTarjeta(estadoVisto(), t, m, cuenta, fecha, '');
+      aviso('Pago de la ' + t + ' anotado');
+    };
+  });
 }
 
 function vistaInicio(e) {
@@ -337,11 +417,11 @@ function vistaMes(e) {
 function vistaDeudas(e) {
   var activas = e.deudas.filter(function (d) { return d.estado !== 'Terminada'; });
   var hechas = e.deudas.filter(function (d) { return d.estado === 'Terminada'; });
-  var debeT = tarjeta(e) ? Math.max(0, e.porPagarTarjeta || 0) : 0;
+  var debeT = tarjetas(e).reduce(function (s, n) { return s + comprasTarjeta(e, n); }, 0);
   var total = activas.reduce(function (s, d) { return s + d.queda; }, 0) + debeT;
   var h = '<div class="card"><div class="fila"><span class="etiqueta">Te falta pagar</span><button class="btn chico" type="button" data-nueva-deuda="1">' + svg('i-mas', 'p') + 'Nueva</button></div>' +
-    '<span class="grande num">' + plata(total) + '</span><p class="sub">' + activas.length + (activas.length === 1 ? ' deuda activa' : ' deudas activas') + (debeT > 0.005 ? ' + la ' + esc(tarjeta(e)) : '') + '</p></div>';
-  h += vistaTarjeta(e);
+    '<span class="grande num">' + plata(total) + '</span><p class="sub">' + activas.length + (activas.length === 1 ? ' deuda activa' : ' deudas activas') + (debeT > 0.005 ? ' + compras con tarjeta' : '') + '</p></div>';
+  if (tarjetas(e).length) h += '<div class="card sec" style="--c:var(--s1)"><div class="fila"><span><b>Compras con tarjeta</b> <span class="num sub">' + plata(debeT) + '</span></span><button class="btn chico" type="button" data-ir="tarjetas">Ver</button></div></div>';
   activas.forEach(function (d) {
     var pct = d.saldo ? d.pagado / d.saldo * 100 : 0;
     h += '<div class="card sec" style="--c:var(--s1)"><div class="fila"><h3>' + esc(d.nombre) + '</h3>' +
@@ -466,8 +546,7 @@ function abrirEntreSobres(desde) {
       if (est.desde !== sp) acciones.push({ t: 'mov', d: Object.assign({}, base, { ref: est.desde, monto: -m, nota: 'Pasa a ' + est.hacia }) });
       if (est.hacia !== sp) acciones.push({ t: 'mov', d: Object.assign({}, base, { ref: est.hacia, monto: m, nota: 'Viene de ' + est.desde }) });
       cerrarHoja();
-      acciones.slice(0, -1).forEach(function (x) { x.id = nuevoId(); cola.push(x); });
-      encolar(acciones[acciones.length - 1]);
+      encolarVarias(acciones);
       aviso(plata(m) + ' pasados a ' + est.hacia);
     };
   });
@@ -539,7 +618,7 @@ function elegido(raiz, grupo) { var b = $('[data-grupo="' + grupo + '"] .chip.on
 function leerMonto(input) { var v = String(input.value).replace(/\s/g, '').replace(',', '.'); var n = Number(v); return isFinite(n) ? Math.round(n * 100) / 100 : NaN; }
 
 function nombresCuentas(e, conTarjeta) {
-  return e.cuentas.filter(function (c) { return c.tipo.indexOf('solo ver') < 0 && (conTarjeta || c.nombre !== tarjeta(e)); }).map(function (c) { return c.nombre; });
+  return e.cuentas.filter(function (c) { return c.tipo.indexOf('solo ver') < 0 && (conTarjeta || !esTarjeta(e, c.nombre)); }).map(function (c) { return c.nombre; });
 }
 function subtiposDe(v) {
   return String(v.subtipos || '').replace(/\(.*?\)/g, '').split(',').map(function (s) { s = s.trim(); return s.charAt(0).toUpperCase() + s.slice(1); }).filter(Boolean);
@@ -585,14 +664,14 @@ function abrirAnotar(pre) {
       var cs = nombresCuentas(e, true);
       if (!estado.cuenta) estado.cuenta = principal(e);
       if (!estado.destino || estado.destino === estado.cuenta) estado.destino = cs.filter(function (c) { return c !== estado.cuenta; })[0];
-      h += '<div class="campo"><span>Desde</span>' + chips('cuenta', cs.filter(function (c) { return c !== tarjeta(e); }), estado.cuenta) + '</div>';
+      h += '<div class="campo"><span>Desde</span>' + chips('cuenta', cs.filter(function (c) { return !esTarjeta(e, c); }), estado.cuenta) + '</div>';
       h += '<div class="campo"><span>Hacia</span>' + chips('destino', cs.filter(function (c) { return c !== estado.cuenta; }), estado.destino) + '</div>';
       if (estado.destino === ahorro(e) || estado.cuenta === ahorro(e)) {
         var sb = sobresFlexi(e);
         if (!estado.ref || sb.indexOf(estado.ref) < 0) estado.ref = sb[0] || '';
         h += '<div class="campo"><span>' + (estado.destino === ahorro(e) ? '¿A qué sobre?' : '¿De qué sobre sale?') + '</span>' + chips('ref', sb, estado.ref) + '</div>';
-      } else if (estado.destino === tarjeta(e)) {
-        h += '<p class="ayuda">Pagar la tarjeta: por pagar ' + plata(e.porPagarTarjeta) + '.</p>';
+      } else if (esTarjeta(e, estado.destino)) {
+        h += '<p class="ayuda">Pagar la tarjeta: por pagar ' + plata(comprasTarjeta(e, estado.destino) + cuotaPendiente(e, diferidoTarjeta(e, estado.destino))) + '.</p>';
       }
     }
     return h;
@@ -625,7 +704,8 @@ function abrirAnotar(pre) {
         else if (g === 'cuenta') { estado.cuenta = v; if (estado.tipo === 'Mover') repintar(); }
         else if (g === 'destino') {
           estado.destino = v;
-          if (v === tarjeta(e) && !monto.value && e.porPagarTarjeta > 0) monto.value = String(e.porPagarTarjeta.toFixed(2)).replace('.', ',');
+          var pp = esTarjeta(e, v) ? redondo(comprasTarjeta(e, v) + cuotaPendiente(e, diferidoTarjeta(e, v))) : 0;
+          if (pp > 0 && !monto.value) monto.value = pp.toFixed(2).replace('.', ',');
           repintar();
         }
       });
@@ -655,8 +735,8 @@ function abrirAnotar(pre) {
         if (estado.cat === 'Cobro') { if (!estado.ref) { aviso('Elige quién te pagó'); return; } d.ref = estado.ref; }
         if (/pozo/i.test(estado.cat)) { var r = e.sobres.find(function (s) { return /^rueda/i.test(s.nombre); }); if (r) d.ref = r.nombre; }
       } else {
-        d.seccion = 'Mover'; d.destino = estado.destino; d.ref = estado.ref || '';
-        d.categoria = estado.destino === tarjeta(e) ? 'Pagar tarjeta' : 'Entre cuentas';
+        if (esTarjeta(e, estado.destino)) { cerrarHoja(); pagarTarjeta(e, estado.destino, m, estado.cuenta, fecha, nota); return; }
+        d.seccion = 'Mover'; d.destino = estado.destino; d.ref = estado.ref || ''; d.categoria = 'Entre cuentas';
         if (d.destino !== ahorro(e) && d.cuenta !== ahorro(e)) d.ref = '';
       }
       cerrarHoja();
@@ -734,11 +814,11 @@ function abrirCorregir(cuenta) {
 // Tarjeta: sube = cargo (Gasto en la tarjeta); baja = abono sin cuenta (Mover → tarjeta). Deuda: baja = pago sin cuenta.
 function abrirCorregirDeuda(nombre) {
   var e = estadoVisto(); if (!e) return;
-  var esT = nombre === '__tarjeta', t = tarjeta(e), d = esT ? null : e.deudas.find(function (x) { return x.nombre === nombre; });
+  var esT = nombre.indexOf('__t:') === 0, t = esT ? nombre.slice(4) : '', d = esT ? diferidoTarjeta(e, t) : e.deudas.find(function (x) { return x.nombre === nombre; });
   if (!esT && !d) return;
-  var ahora = esT ? Math.max(0, e.porPagarTarjeta || 0) : d.queda, titulo = esT ? t : d.nombre;
+  var ahora = esT ? redondo(comprasTarjeta(e, t) + (d ? d.queda : 0)) : d.queda, titulo = esT ? t : d.nombre;
   var html = cabecera('Corregir: ' + titulo) + '<form novalidate>' +
-    '<p class="ayuda">La app dice que debes <b>' + plata(ahora) + '</b>. Escribe lo que dice ' + (esT ? 'el estado de cuenta o la app del banco' : 'el banco o la persona') +
+    '<p class="ayuda">La app dice que debes <b>' + plata(ahora) + '</b>. Escribe lo que dice ' + (esT ? 'la app del banco como deuda total' : 'el banco o la persona') +
     '. La diferencia se guarda como corrección y no toca tus cuentas.</p>' +
     '<label class="campo"><span>Lo que debes de verdad hoy</span><input class="monto-in num" name="monto" inputmode="decimal" placeholder="' + String(ahora.toFixed(2)).replace('.', ',') + '"></label>' +
     '<button class="btn prim ancho" type="submit">' + svg('i-check', 'p') + 'Guardar</button></form>';
@@ -752,7 +832,12 @@ function abrirCorregirDeuda(nombre) {
       if (Math.abs(dif) < 0.005) { cerrarHoja(); aviso('Cuadra exacto'); return; }
       var base = { seccion: esT ? 'Cuentas' : 'S1 Deudas', categoria: 'Corrección', nota: 'Corrección: ' + plata(ahora, true) + ' → ' + plata(m, true) };
       if (esT && dif > 0) nuevoMov(Object.assign(base, { tipo: 'Gasto', monto: dif, cuenta: t, destino: '', ref: '' }));
-      else if (esT) nuevoMov(Object.assign(base, { tipo: 'Mover', monto: -dif, cuenta: '', destino: t, ref: '' }));
+      else if (esT) { // baja: primero las compras y luego lo diferido
+        var baja = -dif, deCompras = d ? Math.min(baja, comprasTarjeta(e, t)) : baja, deCuotas = redondo(baja - deCompras), acc = [];
+        if (deCompras > 0) acc.push({ t: 'mov', d: Object.assign({ fecha: hoyISO() }, base, { tipo: 'Mover', monto: deCompras, cuenta: '', destino: t, ref: '' }) });
+        if (deCuotas > 0) acc.push({ t: 'mov', d: Object.assign({ fecha: hoyISO() }, base, { seccion: 'S1 Deudas', tipo: 'Pago', monto: deCuotas, cuenta: '', destino: '', ref: t }) });
+        encolarVarias(acc);
+      }
       else if (dif < 0) nuevoMov(Object.assign(base, { tipo: 'Pago', monto: -dif, cuenta: '', destino: '', ref: d.nombre }));
       else { aviso('Por ahora una deuda solo se puede bajar aquí. Si subió, avísale a Claude y la sube en el Sheet.'); return; }
       cerrarHoja();
@@ -895,8 +980,7 @@ var DEMO = {
   ],
   porPagarTarjeta: 6,
   variables: [
-    { nombre: 'Supervivencia', subtipos: 'Comida, Transporte, Salidas', tope: 200, margen: 0.1, gastado: 120, queda: 80, estado: 'Verde', porDia: 5 },
-    { nombre: 'Gustos', subtipos: 'Juegos, Ropa, Otros', tope: 100, margen: 0.1, gastado: 104, queda: -4, estado: 'Amarillo', porDia: 0 },
+    { nombre: 'Comida y gustos', subtipos: 'Comida, Transporte, Juegos, Ropa, Otros', tope: 300, margen: 0.1, gastado: 224, queda: 76, estado: 'Verde', porDia: 5 },
     { nombre: 'Eventuales', subtipos: 'Regalos, viajes, imprevistos (sin tope)', tope: null, margen: null, gastado: 0, queda: null, estado: '—', porDia: null }
   ],
   sobres: [
@@ -910,11 +994,12 @@ var DEMO = {
     { nombre: 'Banco', tipo: 'Débito', estimado: 310.5, real: 310.5, fechaReal: hoyISO() },
     { nombre: 'Ahorros', tipo: 'Ahorro (4,75 % al año)', estimado: 630, real: 630, fechaReal: (function () { var d = new Date(Date.now() - 20 * 864e5); return d.getFullYear() + '-' + dos(d.getMonth() + 1) + '-' + dos(d.getDate()); })() },
     { nombre: 'Efectivo', tipo: 'Efectivo', estimado: 25, real: null, fechaReal: '' },
-    { nombre: 'Tarjeta', tipo: 'Tarjeta (lo que se debe)', estimado: 6, real: null, fechaReal: '' }
+    { nombre: 'Tarjeta', tipo: 'Tarjeta (lo que se debe)', estimado: 6, real: null, fechaReal: '' },
+    { nombre: 'Tarjeta A', tipo: 'Tarjeta (lo que se debe)', estimado: 0, real: null, fechaReal: '' }
   ],
-  ajustes: { tasa_flexi_anual: 0.0475, margen_topes: 0.1, voo_compra: 150, voo_meses_compra: '1,2,3,4,5,6,7,8,9,10,11,12', categorias_ingreso: 'Sueldo, Negocio, Cobro, Pozo de la rueda, Otro' },
+  ajustes: { cupo_tarjetas: 500, tasa_flexi_anual: 0.0475, margen_topes: 0.1, voo_compra: 150, voo_meses_compra: '1,2,3,4,5,6,7,8,9,10,11,12', categorias_ingreso: 'Sueldo, Negocio, Cobro, Pozo de la rueda, Otro' },
   movs: [
-    { fecha: hoyISO(), tipo: 'Gasto', seccion: 'S3 Variables', categoria: 'Gustos', subtipo: 'Juegos', monto: 15, cuenta: 'Banco', destino: '', ref: '', nota: 'Ejemplo', id: 'demo1' },
+    { fecha: hoyISO(), tipo: 'Gasto', seccion: 'S3 Variables', categoria: 'Comida y gustos', subtipo: 'Juegos', monto: 15, cuenta: 'Banco', destino: '', ref: '', nota: 'Ejemplo', id: 'demo1' },
     { fecha: hoyISO(), tipo: 'Ingreso', seccion: 'Ingreso', categoria: 'Negocio', subtipo: '', monto: 35, cuenta: 'Banco', destino: '', ref: '', nota: 'Ejemplo', id: 'demo2' }
   ]
 };
@@ -930,12 +1015,15 @@ function demoAplicar() {
 document.addEventListener('click', function (ev) {
   var t = ev.target.closest('button'); if (!t) return;
   if (t.closest('.nav') && t.dataset.v) { vista = t.dataset.v; if (vista === 'mes') mesVer = null; pintar(); window.scrollTo(0, 0); return; }
-  if (t.id === 'fab') return abrirAnotar();
+  if (t.id === 'fab') return abrirAnotar(vista === 'tarjetas' && tarjetaVer ? { cuenta: tarjetaVer } : null);
   if (t.id === 'btn-sync') return sincronizar();
   if (t.id === 'btn-ajustes') return abrirAjustes();
   if (t.dataset.corregir) return abrirCorregir(t.dataset.corregir);
   if (t.dataset.corregirDeuda) return abrirCorregirDeuda(t.dataset.corregirDeuda);
-  if (t.dataset.tarjeta) { var e1 = estadoVisto(); return abrirAnotar({ tipo: 'Mover', cuenta: principal(e1), destino: tarjeta(e1), monto: e1.porPagarTarjeta > 0 ? Math.round(e1.porPagarTarjeta * 100) / 100 : '' }); }
+  if (t.dataset.verTarjeta) { tarjetaVer = t.dataset.verTarjeta; return pintar(); }
+  if (t.dataset.gastoTarjeta) return abrirAnotar({ cuenta: t.dataset.gastoTarjeta });
+  if (t.dataset.pagarTarjeta) return abrirPagarTarjeta(t.dataset.pagarTarjeta);
+  if (t.dataset.ir) { vista = t.dataset.ir; pintar(); window.scrollTo(0, 0); return; }
   if (t.dataset.pagar) { var p = t.dataset.pagar.split('|'); return abrirPagado(p[0], p.slice(1).join('|')); }
   if (t.dataset.cobro) return abrirCobro(t.dataset.cobro);
   if (t.dataset.nuevaDeuda) return abrirNuevaDeuda();
